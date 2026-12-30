@@ -1,0 +1,60 @@
+Lets a slept page go while its tab stays open.
+
+A discard puts an empty document in the tab and leaves the tab's history item as it was. If the page had a form field,
+that item holds the page's DocumentState, which holds the page: its document, window, scripts and all their data. In a
+process of its own that doesn't show, because the process ends. When another tab, a pop-up or an opener shares the
+process, nothing was freed until the slept tab was closed or loaded again, however long it slept and even after a full
+garbage collection. In a test with two tabs of 160 MB in one process, sleeping one of them freed nothing.
+
+The history item now takes a copy of the field values once the page is gone, after its pagehide handlers have run, and
+lets the page go. The browser and a woken tab get the same values as before.
+
+Removable when Chromium's own discard no longer keeps the old document from its history item.
+
+--- a/third_party/blink/renderer/bindings/core/v8/script_controller.cc
++++ b/third_party/blink/renderer/bindings/core/v8/script_controller.cc
+@@ -58,6 +58,7 @@
+ #include "third_party/blink/renderer/core/inspector/main_thread_debugger.h"
+ #include "third_party/blink/renderer/core/loader/document_loader.h"
+ #include "third_party/blink/renderer/core/loader/frame_loader.h"
++#include "third_party/blink/renderer/core/loader/history_item.h"
+ #include "third_party/blink/renderer/core/loader/progress_tracker.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+ #include "third_party/blink/renderer/core/script/classic_script.h"
+@@ -220,6 +221,9 @@
+   params->frame_load_type = WebFrameLoadType::kReplaceCurrentItem;
+   frame->Loader().CommitNavigation(std::move(params), nullptr,
+                                    CommitReason::kDiscard);
++  if (HistoryItem* history_item = previous_document_loader->GetHistoryItem()) {
++    history_item->DetachDocumentState();
++  }
+   MemoryCache::Get()->EvictResources();
+ }
+ 
+--- a/third_party/blink/renderer/core/loader/history_item.cc
++++ b/third_party/blink/renderer/core/loader/history_item.cc
+@@ -241,6 +241,14 @@
+   document_state_vector_.clear();
+ }
+ 
++void HistoryItem::DetachDocumentState() {
++  if (!document_state_) {
++    return;
++  }
++  document_state_vector_ = document_state_->ToStateVector();
++  document_state_.Clear();
++}
++
+ void HistoryItem::SetStateObject(scoped_refptr<SerializedScriptValue> object) {
+   state_object_ = std::move(object);
+ }
+--- a/third_party/blink/renderer/core/loader/history_item.h
++++ b/third_party/blink/renderer/core/loader/history_item.h
+@@ -103,6 +103,7 @@
+   void SetDocumentState(const Vector<String>&);
+   void SetDocumentState(DocumentState*);
+   void ClearDocumentState();
++  void DetachDocumentState();
+ 
+   void SetURL(const KURL&);
+   void SetURLString(const String&);
